@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Radtour aufs Handy</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Roboto, system-ui, -apple-system, sans-serif; }
+  body {
+    min-height: 100vh;
+    background: linear-gradient(160deg, #eae8e1 0%, #d3cfc2 100%);
+    color: #111417;
+    padding: 20px 16px 32px;
+    display: flex;
+    justify-content: center;
+  }
+  .card {
+    width: 100%;
+    max-width: 460px;
+    background: #ffffff;
+    border-radius: 24px;
+    padding: 22px 20px;
+    box-shadow: 0 14px 32px rgba(17, 20, 23, 0.16);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  h1 { font-size: 1.3rem; font-weight: 900; }
+  .stats { display: flex; flex-wrap: wrap; gap: 8px; }
+  .stat { background: #f2efe7; border-radius: 999px; padding: 5px 12px; font-weight: 800; font-size: 0.9rem; }
+  svg { width: 100%; height: 220px; background: #182832; border-radius: 16px; }
+  .btn {
+    display: block; width: 100%; text-align: center; text-decoration: none;
+    border: none; border-radius: 16px; padding: 16px; font-size: 1.08rem; font-weight: 900; cursor: pointer;
+  }
+  .btn.gold { background: #b88428; color: #ffffff; }
+  .btn.ghost { background: #f2efe7; color: #111417; border: 1.5px solid rgba(17, 20, 23, 0.15); font-size: 0.98rem; padding: 13px; }
+  ol { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 0.94rem; line-height: 1.4; }
+  .note { font-size: 0.82rem; color: #3d444c; }
+  .error { color: #a83240; font-weight: 800; }
+  .ok { color: #3d6e4f; font-weight: 800; }
+</style>
+</head>
+<body>
+  <div class="card" id="app">
+    <h1>🚴 Radtour aufs Handy</h1>
+    <p class="note">Wird geladen…</p>
+  </div>
+
+<script>
+  /* Route steht im Link hinter "#" (wird nicht an den Server übertragen).
+     Format: #r=<Base64url: abwechselnd Breite/Länge als Differenzen ×1e5, ZigZag-Varint>&km=<Länge>&d=<Datum> */
+  function decodeRoute(b64) {
+    const bin = atob(b64.replace(/-/g, '+').replace(/_/g, '/'));
+    const vals = [];
+    let cur = 0;
+    let shift = 0;
+    for (let i = 0; i < bin.length; i++) {
+      const b = bin.charCodeAt(i);
+      cur |= (b & 0x7f) << shift;
+      if (b & 0x80) {
+        shift += 7;
+      } else {
+        vals.push((cur >>> 1) ^ -(cur & 1));
+        cur = 0;
+        shift = 0;
+      }
+    }
+    const coords = [];
+    let lat = 0;
+    let lon = 0;
+    for (let i = 0; i + 1 < vals.length; i += 2) {
+      lat += vals[i];
+      lon += vals[i + 1];
+      coords.push([lat / 1e5, lon / 1e5]);
+    }
+    return coords;
+  }
+
+  function escapeXml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
+  }
+
+  function buildGpx(coords, name) {
+    const pts = coords.map(c => `      <trkpt lat="${c[0].toFixed(5)}" lon="${c[1].toFixed(5)}"></trkpt>`).join('\n');
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Familien-Dashboard Tourenplaner" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata><name>${escapeXml(name)}</name></metadata>
+  <trk>
+    <name>${escapeXml(name)}</name>
+    <trkseg>
+${pts}
+    </trkseg>
+  </trk>
+</gpx>
+`;
+  }
+
+  function previewSvg(coords) {
+    let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+    coords.forEach(c => {
+      minLat = Math.min(minLat, c[0]); maxLat = Math.max(maxLat, c[0]);
+      minLon = Math.min(minLon, c[1]); maxLon = Math.max(maxLon, c[1]);
+    });
+    const k = Math.cos((minLat + maxLat) / 2 * Math.PI / 180);
+    const w = Math.max(1e-6, (maxLon - minLon) * k);
+    const h = Math.max(1e-6, maxLat - minLat);
+    const scale = Math.min(380 / w, 200 / h);
+    const ox = (400 - w * scale) / 2;
+    const oy = (220 - h * scale) / 2;
+    const pt = c => `${(ox + (c[1] - minLon) * k * scale).toFixed(1)},${(oy + (maxLat - c[0]) * scale).toFixed(1)}`;
+    const d = 'M' + coords.map(pt).join('L');
+    const s = pt(coords[0]).split(',');
+    return `<svg viewBox="0 0 400 220" xmlns="http://www.w3.org/2000/svg">
+      <path d="${d}" fill="none" stroke="rgba(17,20,23,0.6)" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+      <path d="${d}" fill="none" stroke="#e6be6a" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="${s[0]}" cy="${s[1]}" r="6" fill="#3d8a5a" stroke="#fff" stroke-width="2.5"/>
+    </svg>`;
+  }
+
+  function komootPlannerUrl(coords) {
+    const n = 5;
+    const pick = [coords[0]];
+    for (let i = 1; i <= n; i++) pick.push(coords[Math.round(i * (coords.length - 1) / (n + 1))]);
+    pick.push(coords[coords.length - 1]);
+    const params = pick.map((p, i) => `p[${i}][loc]=${p[0].toFixed(4)},${p[1].toFixed(4)}`).join('&');
+    return `https://www.komoot.com/plan/@${pick[0][0].toFixed(4)},${pick[0][1].toFixed(4)},12z?sport=touringbicycle&${params}`;
+  }
+
+  function render() {
+    const app = document.getElementById('app');
+    const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+    const raw = params.get('r');
+    let coords = [];
+    try {
+      if (raw) coords = decodeRoute(raw);
+    } catch (e) {
+      coords = [];
+    }
+    if (coords.length < 2) {
+      app.innerHTML = `
+        <h1>🚴 Radtour aufs Handy</h1>
+        <p class="error">Keine Route im Link.</p>
+        <p class="note">Diese Seite wird über den QR-Code im Familien-Dashboard geöffnet.</p>`;
+      return;
+    }
+    const km = parseFloat(params.get('km')) || 0;
+    const date = params.get('d') || new Date().toISOString().slice(0, 10);
+    const name = `Radtour ${km ? km.toLocaleString('de-DE') + ' km' : ''} (${date.split('-').reverse().join('.')})`.replace('  ', ' ');
+    const fileName = `radtour_${date}${km ? '_' + Math.round(km) + 'km' : ''}.gpx`;
+
+    app.innerHTML = `
+      <h1>🚴 ${escapeXml(name)}</h1>
+      <div class="stats">
+        ${km ? `<span class="stat">📏 ${km.toLocaleString('de-DE')} km</span>` : ''}
+        <span class="stat">📍 ${coords.length} Punkte</span>
+      </div>
+      ${previewSvg(coords)}
+      <button class="btn gold" id="dlBtn">📥 GPX-Datei speichern</button>
+      <ol>
+        <li>„GPX-Datei speichern“ tippen.</li>
+        <li>In der Download-Meldung auf die Datei tippen (oder in „Dateien“ → „Downloads“).</li>
+        <li><strong>Öffnen mit komoot</strong> wählen – dann „Planen“ oder „Im Profil speichern“.</li>
+      </ol>
+      <p class="note" id="dlState"></p>
+      <a class="btn ghost" href="${komootPlannerUrl(coords)}" target="_blank" rel="noopener">🌐 Alternativ im Komoot-Planer öffnen</a>
+      <p class="note">Die Route steht nur im Link (hinter „#“) und wird nicht auf einem Server gespeichert.</p>`;
+
+    document.getElementById('dlBtn').addEventListener('click', () => {
+      const blob = new Blob([buildGpx(coords, name)], { type: 'application/gpx+xml' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      const st = document.getElementById('dlState');
+      st.className = 'ok';
+      st.textContent = `✅ ${fileName} wurde gespeichert.`;
+    });
+  }
+
+  window.addEventListener('hashchange', render);
+  render();
+</script>
+</body>
+</html>
